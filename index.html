@@ -210,7 +210,7 @@ main{max-width:580px;margin:0 auto;padding:0 18px 70px}
 .chap::-webkit-scrollbar{display:none}
 .chap button{flex:none;max-width:220px;padding:8px 12px;border-radius:12px;background:var(--g1);border:1px solid var(--line);font-size:.78rem;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tag.clip{background:rgba(61,224,196,.18);color:var(--mint)}
-.toast{width:max-content;position:fixed;z-index:70;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 26px);transform:translate(-50%,30px);max-width:88vw;padding:13px 20px;border-radius:16px;background:#1b1e48;border:1px solid var(--line);box-shadow:0 14px 40px rgba(0,0,0,.6);font-size:.92rem;opacity:0;pointer-events:none;transition:.3s}
+.toast{width:max-content;position:fixed;z-index:70;left:50%;top:calc(env(safe-area-inset-top,0px) + 12px);transform:translate(-50%,-30px);max-width:88vw;padding:13px 20px;border-radius:16px;background:#1b1e48;border:1px solid var(--line);box-shadow:0 14px 40px rgba(0,0,0,.6);font-size:.92rem;opacity:0;pointer-events:none;transition:.3s}
 .toast.on{opacity:1;transform:translate(-50%,0);pointer-events:auto}
 </style>
 </head>
@@ -422,6 +422,12 @@ const openExt = u => { const B = window.Capacitor && Capacitor.Plugins && Capaci
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const abs = p => new URL(API + p, location.href).href;
 const nat = (f, ...a) => { try { return window.ClipNative && typeof ClipNative[f] === "function" ? ClipNative[f](...a) : undefined; } catch { return undefined; } };
+// reads the clipboard through the app itself (the web way is blocked inside the app), the web way is only the backup
+async function readClip() {
+  const t = nat("paste");
+  if (typeof t === "string") { if (!t.trim()) throw new Error("empty"); return t.trim(); }
+  return await navigator.clipboard.readText();
+}
 const ic = (n, s) => `<svg class="ic"${s ? ` style="${s}"` : ""}><use href="#i-${n}"/></svg>`;
 const esc = t => String(t == null ? "" : t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const mmss = s => s ? Math.floor(s/60) + ":" + String(Math.round(s%60)).padStart(2,"0") : "";
@@ -511,8 +517,8 @@ function wireClear(inp, btn, key, after) {
 }
 wireClear($("url"), $("uclear"), "home", () => { $("card").classList.remove("on"); say(""); });
 $("paste").onclick = async () => {
-  try { const t = await navigator.clipboard.readText(); autoLast.home = ""; $("url").value = t; $("url").dispatchEvent(new Event("input")); }
-  catch { $("url").focus(); say("Tap and hold in the box, then tap Paste. It loads by itself."); }
+  try { const t = await readClip(); autoLast.home = ""; $("url").value = t; $("url").dispatchEvent(new Event("input")); }
+  catch (e) { $("url").focus(); say(e && e.message === "empty" ? "Nothing copied yet. Copy a link first." : "Tap and hold in the box, then tap Paste. It loads by itself."); }
 };
 $("fetch").onclick = async () => {
   const url = $("url").value.trim(); say("");
@@ -803,8 +809,8 @@ $("yurl").addEventListener("keydown", e => e.key === "Enter" && $("yfetch").clic
 autoRun("yt", $("yurl"), $("yfetch"));
 wireClear($("yurl"), $("yclear"), "yt", () => ymsg(""));
 $("ypaste").onclick = async () => {
-  try { const t = await navigator.clipboard.readText(); autoLast.yt = ""; $("yurl").value = t; $("yurl").dispatchEvent(new Event("input")); }
-  catch { $("yurl").focus(); ymsg("Tap and hold in the box, then tap Paste. It loads by itself."); }
+  try { const t = await readClip(); autoLast.yt = ""; $("yurl").value = t; $("yurl").dispatchEvent(new Event("input")); }
+  catch (e) { $("yurl").focus(); ymsg(e && e.message === "empty" ? "Nothing copied yet. Copy a link first." : "Tap and hold in the box, then tap Paste. It loads by itself."); }
 };
 
 const codecName = v => { v = String(v || "").toLowerCase(); return /^(avc|h264)/.test(v) ? "H.264" : /^(hev|hvc|h265|bytevc1)/.test(v) ? "H.265" : /^(vp9|vp09)/.test(v) ? "VP9" : /^(av01|av1)/.test(v) ? "AV1" : ""; };

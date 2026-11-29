@@ -620,43 +620,37 @@ public class YtNative {
 
   private Uri saveToDownloads(File f, String name, String mime) throws Exception {
     if (Build.VERSION.SDK_INT >= 29) {
-      // Videos go to the video library, photos to pictures, music to the music library, so the Gallery shows them right away and keeps them
-      final String m = mime == null ? "" : mime;
-      Uri coll;
-      String rel;
-      String cName, cMime, cPath, cPending;
-      if (m.startsWith("video/")) {
-        coll = MediaStore.Video.Media.EXTERNAL_CONTENT_URI; rel = Environment.DIRECTORY_MOVIES + "/ClipGrab";
-        cName = MediaStore.Video.Media.DISPLAY_NAME; cMime = MediaStore.Video.Media.MIME_TYPE; cPath = MediaStore.Video.Media.RELATIVE_PATH; cPending = MediaStore.Video.Media.IS_PENDING;
-      } else if (m.startsWith("image/")) {
-        coll = MediaStore.Images.Media.EXTERNAL_CONTENT_URI; rel = Environment.DIRECTORY_PICTURES + "/ClipGrab";
-        cName = MediaStore.Images.Media.DISPLAY_NAME; cMime = MediaStore.Images.Media.MIME_TYPE; cPath = MediaStore.Images.Media.RELATIVE_PATH; cPending = MediaStore.Images.Media.IS_PENDING;
-      } else if (m.startsWith("audio/")) {
-        coll = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI; rel = Environment.DIRECTORY_MUSIC + "/ClipGrab";
-        cName = MediaStore.Audio.Media.DISPLAY_NAME; cMime = MediaStore.Audio.Media.MIME_TYPE; cPath = MediaStore.Audio.Media.RELATIVE_PATH; cPending = MediaStore.Audio.Media.IS_PENDING;
-      } else {
-        coll = MediaStore.Downloads.EXTERNAL_CONTENT_URI; rel = Environment.DIRECTORY_DOWNLOADS;
-        cName = MediaStore.Downloads.DISPLAY_NAME; cMime = MediaStore.Downloads.MIME_TYPE; cPath = MediaStore.Downloads.RELATIVE_PATH; cPending = MediaStore.Downloads.IS_PENDING;
-      }
       ContentResolver cr = ctx.getContentResolver();
       ContentValues v = new ContentValues();
-      v.put(cName, name);
-      v.put(cMime, mime);
-      v.put(cPath, rel);
-      v.put(cPending, 1);
-      Uri u = cr.insert(coll, v);
-      if (u == null) throw new Exception("Couldn’t create the file on your phone");
+      v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+      v.put(MediaStore.Downloads.MIME_TYPE, mime);
+      v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+      v.put(MediaStore.Downloads.IS_PENDING, 1);
+      Uri u = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+      if (u == null) throw new Exception("Couldn’t create the file in Downloads");
+      long written = 0;
       try (InputStream in = new FileInputStream(f); OutputStream out = cr.openOutputStream(u)) {
         byte[] buf = new byte[1 << 16];
         int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); written += n; }
+        out.flush();
       } catch (Exception e) {
         try { cr.delete(u, null, null); } catch (Exception ignore) {}
         throw e;
       }
       ContentValues done = new ContentValues();
-      done.put(cPending, 0);
+      done.put(MediaStore.Downloads.IS_PENDING, 0);
       cr.update(u, done, null, null);
+      // make sure it really is there with the right size before we call it finished
+      long have = -1;
+      try (android.os.ParcelFileDescriptor pfd = cr.openFileDescriptor(u, "r")) { have = pfd.getStatSize(); } catch (Exception ignore) {}
+      if (have != written) throw new Exception("The phone did not keep the saved file (" + have + " of " + written + " bytes). Try again.");
+      // tell the Gallery about it right away
+      try {
+        String path = null;
+        try (android.database.Cursor c = cr.query(u, new String[]{"_data"}, null, null, null)) { if (c != null && c.moveToFirst()) path = c.getString(0); }
+        if (path != null) android.media.MediaScannerConnection.scanFile(ctx, new String[]{path}, new String[]{mime}, null);
+      } catch (Exception ignore) {}
       return u;
     }
     File dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
