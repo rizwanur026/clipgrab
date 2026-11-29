@@ -75,7 +75,14 @@ jobs:
                 DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
                 r.setTitle(name);
                 r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                String ext = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase() : "";
+                String dir = Environment.DIRECTORY_DOWNLOADS, mime = null;
+                if (ext.equals("mp4") || ext.equals("webm") || ext.equals("mkv") || ext.equals("mov")) { dir = Environment.DIRECTORY_MOVIES; mime = ext.equals("mp4") ? "video/mp4" : "video/" + ext; }
+                else if (ext.equals("jpg") || ext.equals("jpeg") || ext.equals("png") || ext.equals("webp")) { dir = Environment.DIRECTORY_PICTURES; mime = ext.equals("jpg") ? "image/jpeg" : "image/" + ext; }
+                else if (ext.equals("mp3") || ext.equals("m4a")) { dir = Environment.DIRECTORY_MUSIC; mime = ext.equals("mp3") ? "audio/mpeg" : "audio/mp4"; }
+                if (mime != null) r.setMimeType(mime);
+                // videos / photos / music go to the folders the Gallery and music apps look in
+                r.setDestinationInExternalPublicDir(dir, dir.equals(Environment.DIRECTORY_DOWNLOADS) ? name : "ClipGrab/" + name);
                 return dm().enqueue(r);
               }
 
