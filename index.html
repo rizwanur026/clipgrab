@@ -406,6 +406,14 @@ main{max-width:580px;margin:0 auto;padding:0 18px 70px}
     <button class="pri" id="ttbtn" type="button">Log in to TikTok</button>
     <button class="ghost" id="ttout" type="button" hidden>Log out</button>
   </div>
+  <div class="ucard" id="igcard" hidden>
+    <div class="uic" style="background:#101018"><svg class="lg" style="width:46px;height:46px;border-radius:14px"><use href="#l-instagram"/></svg></div>
+    <h2>Instagram login</h2>
+    <p class="hint" id="ighint">Only needed for videos Instagram hides from logged-out visitors (age-limited or “not available to everyone”). Log in once; it stays on this phone only. A spare account is safer.</p>
+    <p class="ust" id="igstat"></p>
+    <button class="pri" id="igbtn" type="button">Log in to Instagram</button>
+    <button class="ghost" id="igout" type="button" hidden>Log out</button>
+  </div>
 </section>
 </main>
 
@@ -534,7 +542,7 @@ $("fetch").onclick = async () => {
     if (!d) {
       const r = await fetch(API + "/api/info", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url})});
       const sd = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(perr ? (pl === "tiktok" ? ytFriendly(perr, "tiktok") : (sd.error || "Couldn’t read this link.") + " (Phone: " + (ytDetail(perr) || "failed") + ")")
+      if (!r.ok) throw new Error(perr ? (pl === "tiktok" ? ytFriendly(perr, "tiktok") : (sd.error || "Couldn’t read this link.") + " (Phone: " + (ytDetail(perr) || "failed") + ")" + (pl === "instagram" && igOK() && !igLoggedIn() && /not available|certain audiences|log ?in|age|restricted/i.test(perr) ? " Instagram only shows this to logged-in accounts: log in from Settings → Instagram login." : ""))
         : (sd.error || "Couldn’t read this link.") + (plat(url) === "tiktok" && phoneOK() && !ttLoggedIn() ? " If it’s followers-only, log in to TikTok from Settings." : ""));
       d = sd;
     }
@@ -1056,6 +1064,25 @@ $("ttout").onclick = () => {
   yt("ttLogout"); ttRender(); toast("Logged out of TikTok");
 };
 document.addEventListener("visibilitychange", () => { if (!document.hidden && ttOK() && !$("p-update").hidden) ttRender(); });
+/* ---------- Instagram login (Settings page) ---------- */
+const igOK = () => !!(window.ClipYT && typeof ClipYT.igLogin === "function");
+const igState = () => { try { return JSON.parse(ClipYT.igStatus()); } catch { return {in:false, open:false}; } };
+const igLoggedIn = () => igOK() && !!igState().in;
+function igRender() {
+  const s = igState();
+  $("igstat").textContent = s.in ? "Logged in ✓" : "Not logged in"; $("igstat").className = "ust" + (s.in ? " good" : "");
+  $("igbtn").hidden = !!s.in; $("igout").hidden = !s.in;
+}
+$("igbtn").onclick = async () => {
+  if (yt("igLogin") !== true) return toast("Couldn’t open the login page");
+  for (;;) { await sleep(700); igRender(); if (!igState().open) break; }
+  if (igState().in) toast("Instagram login saved");
+};
+$("igout").onclick = () => {
+  if (!confirm("Log out of Instagram on this phone?")) return;
+  yt("igLogout"); igRender(); toast("Logged out of Instagram");
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden && igOK() && !$("p-update").hidden) igRender(); });
 function engineDiag() {   // tells you (and me) whether ffmpeg works on this phone
   const el = $("ediag"); if (!el) return;
   if (!phoneOK() || typeof ClipYT.diag !== "function") { el.hidden = true; return; }
@@ -1070,6 +1097,7 @@ function engineDiag() {   // tells you (and me) whether ffmpeg works on this pho
 function updEnter() {
   engineDiag(); setTimeout(engineDiag, 3000);
   $("ttcard").hidden = !ttOK(); if (ttOK()) ttRender();
+  $("igcard").hidden = !igOK(); if (igOK()) igRender();
   $("uengine").hidden = $("uenghint").hidden = !phoneOK();
   $("uver").textContent = native ? (build ? "Installed version " + build : "Installed") : "You’re using the web version";
   if (!pending || Date.now() - checked > 60000) check(false);

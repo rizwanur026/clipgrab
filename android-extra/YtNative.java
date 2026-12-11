@@ -682,10 +682,14 @@ public class YtNative {
   private static boolean isTikTok(String url) { String h = hostOf(url); return h.equals("tiktok.com") || h.endsWith(".tiktok.com"); }
   private static boolean isYouTube(String url) { String h = hostOf(url); return h.equals("youtu.be") || h.equals("youtube.com") || h.endsWith(".youtube.com"); }
 
-  private File cookieFile() { return new File(ctx.getFilesDir(), "tt_cookies.txt"); }
+  private static boolean isInstagram(String url) { String h = hostOf(url); return h.equals("instagram.com") || h.endsWith(".instagram.com"); }
 
-  private boolean loggedIn() {
-    File f = cookieFile();
+  private File cookieFile(String site) { return new File(ctx.getFilesDir(), site + "_cookies.txt"); }   // "tt" = TikTok, "ig" = Instagram
+
+  private boolean loggedIn() { return loggedIn("tt"); }
+
+  private boolean loggedIn(String site) {
+    File f = cookieFile(site);
     if (!f.exists()) return false;
     try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f))) {
       String line;
@@ -696,11 +700,12 @@ public class YtNative {
 
   /** Private per-job copy (yt-dlp rewrites the cookie file on exit, so jobs must not share one). */
   private File jobCookies(String id, String url) {
-    if (!isTikTok(url) || !loggedIn()) return null;
+    final String site = isTikTok(url) ? "tt" : isInstagram(url) ? "ig" : null;
+    if (site == null || !loggedIn(site)) return null;
     try {
       File dst = new File(ctx.getCacheDir(), "yt/" + id + ".cookies");
       dst.getParentFile().mkdirs();
-      try (InputStream in = new FileInputStream(cookieFile()); OutputStream out = new java.io.FileOutputStream(dst)) {
+      try (InputStream in = new FileInputStream(cookieFile(site)); OutputStream out = new java.io.FileOutputStream(dst)) {
         byte[] buf = new byte[8192]; int n;
         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
       }
@@ -708,62 +713,78 @@ public class YtNative {
     } catch (Exception e) { return null; }
   }
 
-  private boolean saveCookies() {
-    String raw = CookieManager.getInstance().getCookie("https://www.tiktok.com");
+  private static String siteUrl(String site) { return site.equals("ig") ? "https://www.instagram.com" : "https://www.tiktok.com"; }
+  private static String siteDomain(String site) { return site.equals("ig") ? ".instagram.com" : ".tiktok.com"; }
+
+  private boolean saveCookies(String site) {
+    String raw = CookieManager.getInstance().getCookie(siteUrl(site));
     if (raw == null || !SESSION.matcher(raw).find()) return false;
     long exp = System.currentTimeMillis() / 1000 + 180L * 86400;
     StringBuilder sb = new StringBuilder("# Netscape HTTP Cookie File\n");
     for (String part : raw.split(";")) {
       int i = part.indexOf('=');
       if (i <= 0) continue;
-      sb.append(".tiktok.com\tTRUE\t/\tTRUE\t").append(exp).append('\t')
+      sb.append(siteDomain(site)).append("\tTRUE\t/\tTRUE\t").append(exp).append('\t')
         .append(part.substring(0, i).trim()).append('\t').append(part.substring(i + 1).trim()).append('\n');
     }
-    try (java.io.FileOutputStream out = new java.io.FileOutputStream(cookieFile())) {
+    try (java.io.FileOutputStream out = new java.io.FileOutputStream(cookieFile(site))) {
       out.write(sb.toString().getBytes("UTF-8"));
       return true;
     } catch (Exception e) { return false; }
   }
 
   @JavascriptInterface
-  public String ttStatus() {
+  public String ttStatus() { return statusOf("tt"); }
+  @JavascriptInterface
+  public String igStatus() { return statusOf("ig"); }
+
+  private String statusOf(String site) {
     JSONObject o = new JSONObject();
-    try { o.put("in", loggedIn()); o.put("open", ttOpen); } catch (Exception ignore) {}
+    try { o.put("in", loggedIn(site)); o.put("open", ttOpen); } catch (Exception ignore) {}
     return o.toString();
   }
 
   @JavascriptInterface
-  public boolean ttLogin() {
+  public boolean ttLogin() { return openLogin("tt"); }
+  @JavascriptInterface
+  public boolean igLogin() { return openLogin("ig"); }
+
+  private boolean openLogin(final String site) {
     if (act == null || ttOpen) return false;
     ttOpen = true;
     act.runOnUiThread(() -> {
-      try { showTtLogin(); } catch (Throwable t) { ttOpen = false; }
+      try { showLogin(site); } catch (Throwable t) { ttOpen = false; }
     });
     return true;
   }
 
   @JavascriptInterface
-  public boolean ttLogout() {
-    try { cookieFile().delete(); } catch (Throwable ignore) {}
+  public boolean ttLogout() { return logoutOf("tt"); }
+  @JavascriptInterface
+  public boolean igLogout() { return logoutOf("ig"); }
+
+  private boolean logoutOf(final String site) {
+    try { cookieFile(site).delete(); } catch (Throwable ignore) {}
     Runnable clear = () -> {
       try {
         CookieManager cm = CookieManager.getInstance();
-        String raw = cm.getCookie("https://www.tiktok.com");
+        String raw = cm.getCookie(siteUrl(site));
         if (raw != null) for (String part : raw.split(";")) {
           int i = part.indexOf('=');
           if (i <= 0) continue;
           String n = part.substring(0, i).trim();
-          cm.setCookie("https://www.tiktok.com", n + "=; Max-Age=0; Path=/; Domain=.tiktok.com");
-          cm.setCookie("https://www.tiktok.com", n + "=; Max-Age=0; Path=/");
+          cm.setCookie(siteUrl(site), n + "=; Max-Age=0; Path=/; Domain=" + siteDomain(site));
+          cm.setCookie(siteUrl(site), n + "=; Max-Age=0; Path=/");
         }
         cm.flush();
       } catch (Throwable ignore) {}
     };
     if (act != null) act.runOnUiThread(clear); else clear.run();
-    return !loggedIn();
+    return !loggedIn(site);
   }
 
-  private void showTtLogin() {
+  private void showLogin(final String site) {
+    final String nm = site.equals("ig") ? "Instagram" : "TikTok";
     final Dialog dlg = new Dialog(act, android.R.style.Theme_Black_NoTitleBar);
     LinearLayout root = new LinearLayout(act);
     root.setOrientation(LinearLayout.VERTICAL);
@@ -774,7 +795,7 @@ public class YtNative {
     bar.setGravity(Gravity.CENTER_VERTICAL);
     bar.setPadding(32, 16, 32, 16);
     TextView title = new TextView(act);
-    title.setText("Log in to TikTok");
+    title.setText("Log in to " + nm);
     title.setTextColor(Color.WHITE);
     title.setTextSize(17);
     title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -792,8 +813,8 @@ public class YtNative {
     cm.setAcceptThirdPartyCookies(wv, true);
     wv.setWebViewClient(new WebViewClient() {
       @Override public void onPageFinished(WebView v, String u) {
-        if (saveCookies()) {
-          Toast.makeText(act, "TikTok login saved", Toast.LENGTH_SHORT).show();
+        if (saveCookies(site)) {
+          Toast.makeText(act, nm + " login saved", Toast.LENGTH_SHORT).show();
           dlg.dismiss();
         }
       }
@@ -804,7 +825,7 @@ public class YtNative {
     dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
 
     done.setOnClickListener(v -> {
-      if (saveCookies()) { Toast.makeText(act, "TikTok login saved", Toast.LENGTH_SHORT).show(); dlg.dismiss(); }
+      if (saveCookies(site)) { Toast.makeText(act, nm + " login saved", Toast.LENGTH_SHORT).show(); dlg.dismiss(); }
       else Toast.makeText(act, "Not logged in yet. Finish logging in first.", Toast.LENGTH_SHORT).show();
     });
     close.setOnClickListener(v -> dlg.dismiss());
@@ -822,7 +843,7 @@ public class YtNative {
       wv.destroy();
     });
     dlg.show();
-    wv.loadUrl("https://www.tiktok.com/login");
+    wv.loadUrl(site.equals("ig") ? "https://www.instagram.com/accounts/login/" : "https://www.tiktok.com/login");
   }
 
   /* ---------- yt-dlp self-update (nightly first: YouTube fixes land there before stable) ---------- */
