@@ -435,15 +435,29 @@ public class YtNative {
         j.stage = "Reading the video…";
         ck = jobCookies(id, url);
         final File fck = ck;
-        YoutubeDLResponse r = runPlans(j, id, url, null, false, false, (ea, mode) -> {
+        final boolean[] useCk = { fck != null };
+        ReqFactory infoFac = (ea, mode) -> {
           YoutubeDLRequest rq = new YoutubeDLRequest(url);
-          if (fck != null) rq.addOption("--cookies", fck.getAbsolutePath());
+          if (useCk[0] && fck != null) rq.addOption("--cookies", fck.getAbsolutePath());
           rq.addOption("-J");
           rq.addOption("--no-playlist");
           rq.addOption("--no-warnings");
           if (ea != null) rq.addOption("--extractor-args", ea);
           return rq;
-        }, null, NOOP);
+        };
+        YoutubeDLResponse r;
+        try {
+          r = runPlans(j, id, url, null, false, false, infoFac, null, NOOP);
+        } catch (Throwable first) {
+          // A suspended / flagged Instagram login makes every link redirect to /accounts/suspended. Try again as a guest.
+          String fm = String.valueOf(first.getMessage());
+          if (fck != null && isInstagram(url) && fm.matches("(?is).*(suspended|checkpoint|challenge|login|unsupported url).*")) {
+            useCk[0] = false;
+            igGuestUntil = System.currentTimeMillis() + 600000L;
+            j.stage = "Retrying without the Instagram login…";
+            r = runPlans(j, id, url, null, false, false, infoFac, null, NOOP);
+          } else throw first;
+        }
         JSONObject d = new JSONObject(r.getOut());
         JSONObject o = new JSONObject();
         o.put("title", d.optString("title", "Untitled video"));
@@ -699,9 +713,11 @@ public class YtNative {
   }
 
   /** Private per-job copy (yt-dlp rewrites the cookie file on exit, so jobs must not share one). */
+  private volatile long igGuestUntil = 0;
   private File jobCookies(String id, String url) {
     final String site = isTikTok(url) ? "tt" : isInstagram(url) ? "ig" : null;
     if (site == null || !loggedIn(site)) return null;
+    if (site.equals("ig") && System.currentTimeMillis() < igGuestUntil) return null;
     try {
       File dst = new File(ctx.getCacheDir(), "yt/" + id + ".cookies");
       dst.getParentFile().mkdirs();
