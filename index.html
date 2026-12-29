@@ -73,6 +73,13 @@ main{max-width:580px;margin:0 auto;padding:0 18px 70px}
 .pri:disabled{opacity:.55}
 .ghost{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:48px;padding:0 18px;border-radius:16px;background:var(--g1);border:1px solid var(--line);font-weight:700;font-size:.92rem}
 .msg{min-height:20px;margin:12px 6px 0;color:var(--err);font-size:.92rem}
+.alts{display:none;gap:8px;flex-wrap:wrap;margin:10px 0 0}
+.alts.on{display:flex}
+.alts button{height:38px;padding:0 14px;border-radius:12px;background:var(--g1);border:1px solid var(--line);font-weight:700;font-size:.84rem}
+.recent{display:none;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}
+.recent.on{display:flex}
+.recent small{color:var(--mute);font-size:.76rem;font-weight:600;width:100%}
+.recent button{max-width:46%;height:34px;padding:0 12px;border-radius:999px;background:var(--g1);border:1px solid var(--line);font-size:.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .plats{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
 .pl{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 8px;border-radius:14px;background:var(--g1);border:1px solid var(--line);font-size:.84rem;font-weight:500;color:var(--mute);transition:.2s}
 .pl.on{color:var(--text);border-color:rgba(208,92,255,.8);background:rgba(208,92,255,.14)}
@@ -277,6 +284,8 @@ main{max-width:580px;margin:0 auto;padding:0 18px 70px}
     </div>
     <button class="pri" id="fetch" type="button"><svg class="ic"><use href="#i-zap"/></svg>Get video</button>
     <p class="msg" id="msg"></p>
+    <div class="alts" id="alts"></div>
+    <div class="recent" id="recent"></div>
     <div class="plats">
       <span class="pl" data-p="instagram"><svg class="lg"><use href="#l-instagram"/></svg>Instagram</span>
       <span class="pl" data-p="tiktok"><svg class="lg"><use href="#l-tiktok"/></svg>TikTok</span>
@@ -523,7 +532,36 @@ function wireClear(inp, btn, key, after) {
   btn.onclick = () => { inp.value = ""; autoLast[key] = ""; sync(); inp.dispatchEvent(new Event("input")); after && after(); inp.focus(); };
   sync();
 }
-wireClear($("url"), $("uclear"), "home", () => { $("card").classList.remove("on"); say(""); });
+wireClear($("url"), $("uclear"), "home", () => { $("card").classList.remove("on"); $("alts").classList.remove("on"); say(""); });
+const infoCache = new Map();
+const cacheGet = u => { const c = infoCache.get(u); return c && Date.now() - c.t < 20 * 60000 ? c.d : null; };
+const cachePut = (u, d) => { infoCache.set(u, {t: Date.now(), d}); if (infoCache.size > 30) infoCache.delete(infoCache.keys().next().value); };
+const firstOk = runs => new Promise((res, rej) => { let left = runs.length; const errs = {}; if (!left) return rej(errs); runs.forEach(([tag, p]) => p.then(res, e => { errs[tag] = e; if (--left === 0) rej(errs); })); });
+function addRecent(url, title) {
+  try {
+    let l = JSON.parse(localStorage.getItem("cg_recent") || "[]").filter(x => x.u !== url);
+    l.unshift({u: url, t: String(title || "").slice(0, 40) || plat(url) || "link"}); l = l.slice(0, 5);
+    localStorage.setItem("cg_recent", JSON.stringify(l));
+  } catch {}
+  renderRecent();
+}
+function renderRecent() {
+  const box = $("recent"); let l = [];
+  try { l = JSON.parse(localStorage.getItem("cg_recent") || "[]"); } catch {}
+  box.innerHTML = ""; box.classList.toggle("on", l.length > 0);
+  if (!l.length) return;
+  const h = document.createElement("small"); h.textContent = "Recent"; box.appendChild(h);
+  l.forEach(x => { const b = document.createElement("button"); b.type = "button"; b.textContent = x.t; b.onclick = () => { autoLast.home = ""; $("url").value = x.u; $("url").dispatchEvent(new Event("input")); $("fetch").click(); }; box.appendChild(b); });
+}
+function showAlts(url) {
+  const box = $("alts"); box.innerHTML = "";
+  const add = (t, f) => { const b = document.createElement("button"); b.type = "button"; b.textContent = t; b.onclick = f; box.appendChild(b); };
+  add("Try again", () => { infoCache.delete(url); autoLast.home = ""; $("fetch").click(); });
+  add("Open in browser", () => openExt(url));
+  if (plat(url) === "instagram" && igOK()) add("Instagram login", () => nav("update"));
+  box.classList.add("on");
+}
+renderRecent();
 $("paste").onclick = async () => {
   try { const t = await readClip(); autoLast.home = ""; $("url").value = t; $("url").dispatchEvent(new Event("input")); }
   catch (e) { $("url").focus(); say(e && e.message === "empty" ? "Nothing copied yet. Copy a link first." : "Tap and hold in the box, then tap Paste. It loads by itself."); }
@@ -534,20 +572,29 @@ $("fetch").onclick = async () => {
   if (plat(url) === "youtube") { $("yurl").value = url; $("yurl").dispatchEvent(new Event("input")); location.replace("#youtube"); return $("yfetch").click(); }
   $("card").classList.remove("on"); $("sk").classList.add("on"); $("fetch").disabled = true;
   try {
-    let d, perr = "";
-    // Instagram and Facebook block the shared server, so read them on the phone first. A logged-in TikTok never touches the server.
+    let d, perr = "", serr = "";
     const pl = plat(url);
-    const viaPhone = phoneOK() && (pl === "instagram" || pl === "facebook" || (pl === "tiktok" && ttLoggedIn()));
-    if (viaPhone) { try { say("Reading the video on your phone…"); d = await phoneInfo(url, say); say(""); } catch (e) { perr = e.message || "x"; } }
+    $("alts").classList.remove("on");
+    d = cacheGet(url);
     if (!d) {
-      const r = await fetch(API + "/api/info", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({url})});
-      const sd = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(perr ? (pl === "tiktok" ? ytFriendly(perr, "tiktok") : (sd.error || "Couldn’t read this link.") + " (Phone: " + (ytDetail(perr) || "failed") + ")" + (pl === "instagram" && /suspended/i.test(perr) ? " The Instagram account logged in under Settings looks suspended. Log out there (Settings → Instagram login) or use another account." : "") + (pl === "instagram" && igOK() && !igLoggedIn() && /not available|certain audiences|log ?in|age|restricted/i.test(perr) ? " Instagram only shows this to logged-in accounts: log in from Settings → Instagram login." : ""))
-        : (sd.error || "Couldn’t read this link.") + (plat(url) === "tiktok" && phoneOK() && !ttLoggedIn() ? " If it’s followers-only, log in to TikTok from Settings." : ""));
-      d = sd;
+      // phone and server run at the same time; the first good answer wins (Instagram/Facebook block the shared server, so the phone usually wins there)
+      const phoneRuns = phoneOK() && (pl === "instagram" || pl === "facebook" || (pl === "tiktok" && ttLoggedIn()));
+      const serverRuns = !(pl === "tiktok" && ttLoggedIn() && phoneOK());
+      if (phoneRuns) say("Reading the video on your phone…");
+      const runs = [];
+      if (phoneRuns) runs.push(["phone", phoneInfo(url, say)]);
+      if (serverRuns) runs.push(["server", serverInfo(url)]);
+      try { d = await firstOk(runs); say(""); }
+      catch (errs) {
+        perr = errs.phone ? (errs.phone.message || "x") : ""; serr = errs.server ? (errs.server.message || "") : "";
+        throw new Error(perr ? (pl === "tiktok" ? ytFriendly(perr, "tiktok") : (serr || "Couldn’t read this link.") + " (Phone: " + (ytDetail(perr) || "failed") + ")" + (pl === "instagram" && /suspended/i.test(perr) ? " The Instagram account logged in under Settings looks suspended. Log out there (Settings → Instagram login) or use another account." : "") + (pl === "instagram" && igOK() && !igLoggedIn() && /not available|certain audiences|log ?in|age|restricted/i.test(perr) ? " Instagram only shows this to logged-in accounts: log in from Settings → Instagram login." : ""))
+          : (serr || "Couldn’t read this link.") + (pl === "tiktok" && phoneOK() && !ttLoggedIn() ? " If it’s followers-only, log in to TikTok from Settings." : ""));
+      }
+      cachePut(url, d);
     }
+    addRecent(url, d.title);
     showCard(d, url);
-  } catch (e) { autoLast.home = ""; say(e.message || "Something went wrong. Try again."); }
+  } catch (e) { autoLast.home = ""; say(e.message || "Something went wrong. Try again."); showAlts(url); }
   $("sk").classList.remove("on"); $("fetch").disabled = false;
 };
 function showCard(d, url) {
@@ -872,13 +919,13 @@ async function serverInfo(url) {
 }
 async function ytInfo(url) {
   const order = eng === "phone" ? ["phone"] : eng === "server" || !phoneOK() ? ["server"] : ["phone", "server"];
-  const errs = [];
-  for (const e of order) {
-    try { ystat(e === "phone" ? "Reading the video on your phone…" : "Reading the video on the server…"); return await (e === "phone" ? phoneInfo(url) : serverInfo(url)); }
-    catch (err) { errs.push({e, m: err.message}); }
+  ystat(order.length > 1 ? "Reading the video…" : order[0] === "phone" ? "Reading the video on your phone…" : "Reading the video on the server…");
+  // auto mode: phone and server run together, the first good answer wins
+  try { return await firstOk(order.map(e => [e, e === "phone" ? phoneInfo(url) : serverInfo(url)])); }
+  catch (errs) {
+    const last = errs.phone || errs.server;
+    throw new Error(errs.phone && !errs.server ? ytFriendly(errs.phone.message) : (errs.server || last).message);
   }
-  const last = errs[errs.length - 1];
-  throw new Error(last.e === "phone" ? ytFriendly(last.m) : last.m);
 }
 
 let ycur = null, yqs = [], ypick = null, yD = 0, tS = 0, tE = 0;

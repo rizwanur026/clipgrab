@@ -152,7 +152,20 @@ public class YtNative {
 
   @JavascriptInterface
   public void warm() {
-    pool.execute(() -> { try { ensureInit(); } catch (Throwable t) { initErr = shorten(t); } });
+    pool.execute(() -> {
+      try { ensureInit(); } catch (Throwable t) { initErr = shorten(t); return; }
+      // keep yt-dlp fresh in the background (at most once a day) so a failing link never has to wait for an update
+      try {
+        android.content.SharedPreferences sp = ctx.getSharedPreferences("clipgrab_yt", Context.MODE_PRIVATE);
+        long now = System.currentTimeMillis();
+        if (now - sp.getLong("upd", 0) > 86400000L) {
+          Thread.sleep(20000);
+          doUpdate();
+          autoUpdated = true;
+          sp.edit().putLong("upd", now).apply();
+        }
+      } catch (Throwable ignore) {}
+    });
   }
 
   @JavascriptInterface
@@ -255,7 +268,7 @@ public class YtNative {
           catch (Throwable e2) { last = e2; if (dir != null) clearDir(dir); }
         }
         // first failure: the bundled yt-dlp is probably stale -> pull the nightly build once, then start over
-        if (!autoUpdated) {
+        if (!autoUpdated && isYouTube(url)) {
           j.stage = "Updating the YouTube engine…";
           autoUpdateOnce();
           i = 0;
@@ -430,6 +443,27 @@ public class YtNative {
     pool.execute(() -> {
       File ck = null;
       try {
+        if (isInstagram(url)) {
+          j.stage = "Reading the post…";
+          org.json.JSONObject q = Ig.fetch(url);
+          if (q != null) {
+            igDirect.put(url, q.getString("video"));
+            JSONObject o = new JSONObject();
+            o.put("title", q.optString("title", "Instagram video"));
+            o.put("uploader", q.optString("user", ""));
+            o.put("thumbnail", q.optString("thumb", ""));
+            o.put("duration", 0);
+            JSONObject f = new JSONObject();
+            f.put("format_id", "igdirect"); f.put("format_note", ""); f.put("ext", "mp4");
+            f.put("height", q.optInt("height", 1280)); f.put("width", q.optInt("width", 720));
+            f.put("vcodec", "avc1"); f.put("acodec", "mp4a"); f.put("tbr", 0); f.put("filesize", 0); f.put("filesize_approx", 0);
+            o.put("formats", new JSONArray().put(f));
+            o.put("chapters", new JSONArray());
+            j.result = o.toString();
+            j.state = "done";
+            return;
+          }
+        }
         j.stage = "Warming up the phone engine…";
         ensureInit();
         j.stage = "Reading the video…";
@@ -530,10 +564,17 @@ public class YtNative {
         if (base.isEmpty()) base = "video";
         if (base.length() > 60) base = base.substring(0, 60).trim();
 
+        final boolean igFast = isInstagram(url) && !audio && !(e > s && (s > 0 || e > 0)) && (fid.equals("igdirect") || fid.isEmpty());
+        dir.mkdirs();
+        boolean got = false;
+        if (igFast) {
+          got = igDownload(j, url, dir);
+          if (j.cancelled) return;
+        }
+        if (!got) {
         j.stage = "Warming up the phone engine…";
         ensureInit();
         if (j.cancelled) return;
-        dir.mkdirs();
 
         ck = jobCookies(id, url);
         final File fck = ck;
@@ -601,10 +642,16 @@ public class YtNative {
         };
         final File fck2 = ck;
         NativeFb nf = ea -> nativeFallback(j, id, url, dir, ea, fq, fAudio, tt, fWm, fid, fck2, fs0, fe0, clip, trimOk, cb);
-        runPlans(j, id, url, dir, clip, trimOk, fac, nf, cb);
+        try {
+          runPlans(j, id, url, dir, clip, trimOk, fac, nf, cb);
+        } catch (Throwable pe) {
+          // last chance for Instagram: the public post page, straight download
+          if (j.cancelled || !isInstagram(url) || fAudio || !igDownload(j, url, dir)) throw pe;
+        }
+        }
         if (j.cancelled) return;
 
-        fixUnmerged(j, dir, fAudio);
+        fixUnmerged(j, dir, audio);
         File best = biggest(dir);
         if (best == null || best.length() == 0) throw new Exception("No file was produced");
 
@@ -630,6 +677,31 @@ public class YtNative {
       }
     });
     return id;
+  }
+
+  /** Instagram direct download (public embed page). Returns true when a file landed in dir. */
+  private boolean igDownload(Job j, String url, File dir) {
+    try {
+      String v = igDirect.get(url);
+      if (v == null) {
+        j.stage = "Reading the post…";
+        org.json.JSONObject q = Ig.fetch(url);
+        if (q == null) return false;
+        v = q.getString("video");
+      }
+      j.stage = "Downloading…";
+      dir.mkdirs();
+      try { Ig.download(v, new File(dir, "ig_" + System.currentTimeMillis() + ".mp4"), j); return true; }
+      catch (Exception first) {
+        // the direct link may have expired: read the post again once
+        if (j.cancelled) return false;
+        clearDir(dir);
+        org.json.JSONObject q = Ig.fetch(url);
+        if (q == null) return false;
+        Ig.download(q.getString("video"), new File(dir, "ig_" + System.currentTimeMillis() + ".mp4"), j);
+        return true;
+      }
+    } catch (Exception ex) { clearDir(dir); return false; }
   }
 
   private Uri saveToDownloads(File f, String name, String mime) throws Exception {
@@ -714,6 +786,7 @@ public class YtNative {
 
   /** Private per-job copy (yt-dlp rewrites the cookie file on exit, so jobs must not share one). */
   private volatile long igGuestUntil = 0;
+  private final Map<String, String> igDirect = new java.util.concurrent.ConcurrentHashMap<>();
   private File jobCookies(String id, String url) {
     final String site = isTikTok(url) ? "tt" : isInstagram(url) ? "ig" : null;
     if (site == null || !loggedIn(site)) return null;
@@ -988,5 +1061,125 @@ public class YtNative {
   public boolean deleteUri(String uri) {
     try { return ctx.getContentResolver().delete(Uri.parse(uri), null, null) > 0; }
     catch (Exception e) { return false; }
+  }
+
+  /* ---------- Instagram quick path: public embed page (no login, no yt-dlp start-up) ---------- */
+  static final class Ig {
+    static final String UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36";
+    static final java.util.regex.Pattern CODE = java.util.regex.Pattern.compile("instagram\\.com/(?:[A-Za-z0-9_.]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]{5,})");
+
+    static String codeOf(String u) {
+      java.util.regex.Matcher m = CODE.matcher(u == null ? "" : u);
+      return m.find() ? m.group(1) : null;
+    }
+
+    /** share links (/share/…) point to the real post through redirects: follow them by hand and look for the shortcode. */
+    static String resolveCode(String url) {
+      String c = codeOf(url);
+      if (c != null) return c;
+      String cur = url;
+      for (int hop = 0; hop < 6 && cur != null; hop++) {
+        try {
+          java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(cur).openConnection();
+          h.setInstanceFollowRedirects(false);
+          h.setConnectTimeout(8000); h.setReadTimeout(8000);
+          h.setRequestProperty("User-Agent", UA);
+          int rc = h.getResponseCode();
+          String loc = h.getHeaderField("Location");
+          h.disconnect();
+          if (rc >= 300 && rc < 400 && loc != null) {
+            if (loc.startsWith("/")) loc = "https://www.instagram.com" + loc;
+            c = codeOf(loc);
+            if (c != null) return c;
+            cur = loc;
+          } else break;
+        } catch (Exception e) { break; }
+      }
+      return null;
+    }
+
+    static String get(String u) throws Exception {
+      java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(u).openConnection();
+      h.setConnectTimeout(8000); h.setReadTimeout(12000);
+      h.setRequestProperty("User-Agent", UA);
+      h.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+      if (h.getResponseCode() != 200) { h.disconnect(); throw new Exception("HTTP " + h.getResponseCode()); }
+      try (java.io.InputStream in = h.getInputStream(); java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream()) {
+        byte[] b = new byte[16384]; int n; long tot = 0;
+        while ((n = in.read(b)) > 0 && tot < 3_000_000) { bo.write(b, 0, n); tot += n; }
+        return bo.toString("UTF-8");
+      } finally { h.disconnect(); }
+    }
+
+    static String unesc(String v) {
+      return v.replace("\\\\u0026", "&").replace("\\u0026", "&").replace("\\\\/", "/").replace("\\/", "/")
+              .replace("&amp;", "&").replace("\\\"", "\"").replace("\\\\", "\\");
+    }
+
+    static String first(String text, String regex) {
+      java.util.regex.Matcher m = java.util.regex.Pattern.compile(regex, java.util.regex.Pattern.DOTALL).matcher(text);
+      return m.find() ? unesc(m.group(1)) : null;
+    }
+
+    /** Pulls video / picture / title / author / size out of the embed (or post) HTML. Returns null if there is no video. */
+    static org.json.JSONObject parse(String html) {
+      if (html == null) return null;
+      String[] variants = { html, html.replace("\\\"", "\"") };
+      String video = null, thumb = null, user = null, title = null, w = null, h = null;
+      for (String t : variants) {
+        if (video == null) video = first(t, "\"video_url\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+        if (video == null) video = first(t, "\"contentUrl\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+        if (video == null) video = first(t, "property=\"og:video(?::secure_url)?\"\\s+content=\"([^\"]+)\"");
+        if (video == null) video = first(t, "<video[^>]*?\\ssrc=\"([^\"]+)\"");
+        if (thumb == null) thumb = first(t, "\"display_url\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+        if (thumb == null) thumb = first(t, "property=\"og:image\"\\s+content=\"([^\"]+)\"");
+        if (thumb == null) thumb = first(t, "class=\"EmbeddedMediaImage\"[^>]*?src=\"([^\"]+)\"");
+        if (user == null) user = first(t, "\"username\"\\s*:\\s*\"([^\"\\\\]{1,60})\"");
+        if (title == null) title = first(t, "property=\"og:title\"\\s+content=\"([^\"]+)\"");
+        if (w == null) w = first(t, "\"dimensions\"\\s*:\\s*\\{\\s*\"height\"\\s*:\\s*(\\d+)\\s*,\\s*\"width\"\\s*:\\s*\\d+");
+        if (h == null) h = first(t, "\"dimensions\"\\s*:\\s*\\{\\s*\"height\"\\s*:\\s*\\d+\\s*,\\s*\"width\"\\s*:\\s*(\\d+)");
+      }
+      if (video == null || !video.startsWith("http")) return null;
+      try {
+        org.json.JSONObject o = new org.json.JSONObject();
+        o.put("video", video);
+        o.put("thumb", thumb == null ? "" : thumb);
+        o.put("user", user == null ? "" : user);
+        o.put("title", title == null || title.isEmpty() ? "Instagram video" : title);
+        o.put("height", w == null ? 1280 : Integer.parseInt(w));   // "w" holds the height capture, "h" the width capture
+        o.put("width", h == null ? 720 : Integer.parseInt(h));
+        return o;
+      } catch (Exception e) { return null; }
+    }
+
+    static org.json.JSONObject fetch(String url) {
+      String code = resolveCode(url);
+      if (code == null) return null;
+      String[] pages = { "https://www.instagram.com/reel/" + code + "/embed/captioned/", "https://www.instagram.com/p/" + code + "/embed/captioned/",
+                         "https://www.instagram.com/p/" + code + "/embed/", "https://www.instagram.com/reel/" + code + "/" };
+      for (String pg : pages) {
+        try { org.json.JSONObject o = parse(get(pg)); if (o != null) return o; } catch (Exception ignore) {}
+      }
+      return null;
+    }
+
+    /** Straight download of the video file with progress. */
+    static File download(String videoUrl, File dst, Job j) throws Exception {
+      java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(videoUrl).openConnection();
+      h.setConnectTimeout(10000); h.setReadTimeout(20000);
+      h.setRequestProperty("User-Agent", UA);
+      if (h.getResponseCode() / 100 != 2) throw new Exception("HTTP " + h.getResponseCode());
+      long len = h.getContentLengthLong(), got = 0;
+      try (java.io.InputStream in = h.getInputStream(); java.io.OutputStream out = new java.io.FileOutputStream(dst)) {
+        byte[] b = new byte[65536]; int n;
+        while ((n = in.read(b)) > 0) {
+          if (j.cancelled) throw new Exception("cancelled");
+          out.write(b, 0, n); got += n;
+          if (len > 0) j.pct = got * 100f / len;
+        }
+      } finally { h.disconnect(); }
+      if (dst.length() < 1024) throw new Exception("Empty file");
+      return dst;
+    }
   }
 }
